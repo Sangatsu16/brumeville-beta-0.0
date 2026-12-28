@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#101923">
+<title>BRUMEVILLE — La dernière cloche</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101923;color:#fff;font-family:system-ui,-apple-system,Segoe UI,sans-serif;touch-action:none;overscroll-behavior:none}
+canvas{display:block;width:100vw;height:100dvh;touch-action:none}
+#rotate{display:none;position:fixed;inset:0;background:#101923;z-index:5;align-items:center;justify-content:center;text-align:center;padding:30px;font-weight:700}
+@media (orientation:portrait) and (max-width:650px){#rotate{display:flex}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="rotate">↻<br>Tourne ton téléphone à l’horizontale pour jouer.</div>
+<script>
+(()=>{
+'use strict';
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+let W=0,H=0,D=1,last=0,screen='title',stage=0,score=0,health=100,charge=100,clock=0,shake=0;
+let player={x:0,y:0,r:15,speed:245,inv:0};
+let enemies=[],shots=[],particles=[],pickups=[],beacons=[],touches=new Map(),joy=null,move={x:0,y:0},pulseFlash=0;
+let audio=null,muted=false,storyIndex=0,upgradeIndex=0,upgrades=[],boss=null,won=false;
+const stages=[
+ {name:'LE VIEUX PONT',intro:'La crue a coupé Brumeville du reste du monde. Trois lanternes guident le chemin vers le clocher. Les ombres rôdent dans l’eau.',goal:3},
+ {name:'LES RUES NOYÉES',intro:'La cloche s’est tue. Dans les ruelles, les ombres se rassemblent autour des dernières lumières. Tiens bon.',goal:4},
+ {name:'LE CLOCHER',intro:'Au sommet attend le Gardien de Brume. Fais sonner la cloche une dernière fois et libère le village.',goal:1}
+];
+function resize(){D=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=Math.floor(W*D);canvas.height=Math.floor(H*D);ctx.setTransform(D,0,0,D,0,0);if(!player.x){player.x=W*.5;player.y=H*.65}}
+addEventListener('resize',resize);resize();
+function sound(freq=440,dur=.08,type='sine',vol=.035){if(muted)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume();let o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.setValueAtTime(freq,audio.currentTime);g.gain.setValueAtTime(vol,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+dur);o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+dur)}catch(e){}}
+function musicTick(){if(!muted&&Math.random()<.018)sound([110,146,165,220][Math.floor(Math.random()*4)],.22,'triangle',.012)}
+function resetStage(){enemies=[];shots=[];particles=[];pickups=[];beacons=[];boss=null;clock=0;charge=100;health=Math.min(100,health+18);player.x=W*.5;player.y=H*.68;player.inv=1.2;
+ if(stage<2){for(let i=0;i<stages[stage].goal;i++)beacons.push({x:W*(.18+(i%3)*.32),y:H*(.25+Math.floor(i/3)*.22),r:19,lit:false});}
+ else boss={x:W*.5,y:H*.23,r:34,hp:18,max:18,dir:1,fire:0};
+}
+function startGame(){stage=0;score=0;health=100;player.speed=245;upgrades=[];screen='story';storyIndex=0;resetStage()}
+function spawnEnemy(){let side=Math.random()<.5?0:1;enemies.push({x:side?W+25:-25,y:70+Math.random()*(H*.55),r:12+Math.random()*5,hp:2,speed:65+stage*18+Math.random()*35,phase:Math.random()*6,hit:0})}
+function burst(x,y,color,n=12){for(let i=0;i<n;i++){let a=Math.random()*Math.PI*2,s=40+Math.random()*190;particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.35+Math.random()*.55,color})}}
+function firePulse(){if(screen!=='play'||charge<28)return;charge-=28;pulseFlash=.24;sound(180,.18,'sawtooth',.05);sound(540,.23,'sine',.025);let range=stage===2?155:125;
+ for(let e of enemies){let d=Math.hypot(e.x-player.x,e.y-player.y);if(d<range){e.hp-=2;e.hit=.16;burst(e.x,e.y,'#8de8d1',7);if(e.hp<=0){score+=10;burst(e.x,e.y,'#d7fff1',18)}}}
+ enemies=enemies.filter(e=>e.hp>0);
+ if(boss){let d=Math.hypot(boss.x-player.x,boss.y-player.y);if(d<range+boss.r){boss.hp-=2;boss.flash=.2;burst(boss.x,boss.y,'#ffd77a',14);if(boss.hp<=0){score+=500;screen='ending';sound(880,.6,'triangle',.06)}}}
+}
+function advanceStage(){if(stage===2){screen='ending';return}stage++;screen='story';storyIndex=0;resetStage()}
+function update(dt){clock+=dt;player.inv=Math.max(0,player.inv-dt);pulseFlash=Math.max(0,pulseFlash-dt);shake=Math.max(0,shake-dt*20);charge=Math.min(100,charge+dt*13);
+ let mx=move.x,my=move.y,len=Math.hypot(mx,my);if(len>1){mx/=len;my/=len}
+ if(screen==='play'){
+ player.x=Math.max(22,Math.min(W-22,player.x+mx*player.speed*dt));player.y=Math.max(65,Math.min(H-25,player.y+my*player.speed*dt));
+ if(stage<2){
+  if(Math.random()<dt*(.5+stage*.35))spawnEnemy();
+  for(let b of beacons)if(!b.lit&&Math.hypot(player.x-b.x,player.y-b.y)<b.r+player.r+7){b.lit=true;score+=100;charge=Math.min(100,charge+22);burst(b.x,b.y,'#ffe48a',24);sound(660,.25,'sine',.05)}
+  for(let e of enemies){let dx=player.x-e.x,dy=player.y-e.y,d=Math.hypot(dx,dy)||1;e.x+=dx/d*e.speed*dt;e.y+=dy/d*e.speed*dt;e.phase+=dt;if(d<e.r+player.r&&player.inv<=0){health-=17;player.inv=.75;shake=8;burst(player.x,player.y,'#ff7777',10);sound(90,.22,'square',.05)}}
+  enemies=enemies.filter(e=>e.hp>0&&e.y<H+60&&e.x>-70&&e.x<W+70);
+  if(beacons.length&&beacons.every(b=>b.lit))advanceStage();
+ }else if(boss){
+  boss.x+=boss.dir*(85+stage*10)*dt;if(boss.x>W-65)boss.dir=-1;if(boss.x<65)boss.dir=1;boss.fire-=dt;boss.flash=Math.max(0,(boss.flash||0)-dt);
+  if(boss.fire<=0){boss.fire=1.15;let a=Math.atan2(player.y-boss.y,player.x-boss.x);shots.push({x:boss.x,y:boss.y,vx:Math.cos(a)*175,vy:Math.sin(a)*175,r:8})}
+  for(let s of shots){s.x+=s.vx*dt;s.y+=s.vy*dt;if(Math.hypot(s.x-player.x,s.y-player.y)<s.r+player.r&&player.inv<=0){health-=13;player.inv=.65;burst(player.x,player.y,'#ff7777',8);s.dead=true;sound(100,.16,'square',.04)}}
+  shots=shots.filter(s=>!s.dead&&s.x>-30&&s.x<W+30&&s.y>-30&&s.y<H+30);
+  if(Math.hypot(player.x-boss.x,player.y-boss.y)<boss.r+player.r&&player.inv<=0){health-=20;player.inv=.8;shake=8}
+ }
+ if(health<=0){health=0;screen='gameover';sound(70,.5,'sawtooth',.06)}
+ }
+ for(let p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.97;p.vy*=.97;p.life-=dt}particles=particles.filter(p=>p.life>0);
+ musicTick();
+}
+function rounded(x,y,w,h,r,fill,stroke){ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}}
+function text(t,x,y,size=18,color='#fff',align='center',weight=700){ctx.font=`${weight} ${size}px system-ui`;ctx.textAlign=align;ctx.textBaseline='middle';ctx.fillStyle=color;ctx.fillText(t,x,y)}
+function background(){let g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#1b3440');g.addColorStop(.55,'#142832');g.addColorStop(1,'#0b171f');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ ctx.globalAlpha=.16;for(let i=0;i<9;i++){let x=(i*137+clock*9)% (W+100)-50;ctx.fillStyle=i%2?'#8eb6ad':'#6d8b83';ctx.beginPath();ctx.ellipse(x,H*.45+(i%3)*70,35,110,Math.sin(clock+i)*.15,0,Math.PI*2);ctx.fill()}ctx.globalAlpha=1;
+ ctx.strokeStyle='rgba(158,220,210,.08)';for(let y=70;y<H;y+=42){ctx.beginPath();ctx.moveTo(0,y+Math.sin(clock*1.2+y)*3);ctx.lineTo(W,y);ctx.stroke()}
+}
+function drawPlayer(){ctx.save();ctx.translate(player.x,player.y);if(player.inv>0&&Math.floor(clock*15)%2)ctx.globalAlpha=.35;
+ ctx.fillStyle='#e7c68c';ctx.beginPath();ctx.arc(0,0,player.r,0,Math.PI*2);ctx.fill();ctx.fillStyle='#304d4b';ctx.beginPath();ctx.arc(0,-5,12,Math.PI,Math.PI*2);ctx.fill();ctx.fillStyle='#fff0b7';ctx.fillRect(-3,-2,6,9);
+ ctx.restore();if(pulseFlash>0){ctx.strokeStyle=`rgba(150,255,225,${pulseFlash*3})`;ctx.lineWidth=5;ctx.beginPath();ctx.arc(player.x,player.y,125*(1-pulseFlash/.24),0,Math.PI*2);ctx.stroke()}}
+function draw(){background();if(screen==='title'){text('BRUMEVILLE',W/2,H*.28,Math.min(54,W*.105),'#f4dfae');text('LA DERNIÈRE CLOCHE',W/2,H*.38,Math.min(22,W*.047),'#a9d8cd');text('Une aventure de brume, de courage et de lumière',W/2,H*.47,Math.min(15,W*.033),'#d0ddd7', 'center',500);rounded(W*.13,H*.64,W*.74,76,20,'#e4bd70');text('TOUCHEZ POUR JOUER',W/2,H*.64+38,21,'#19252b');text('Survis • allume les lanternes • sauve Brumeville',W/2,H*.82,13,'#b4c9c4','center',500);return}
+ if(screen==='story'){text(stages[stage].name,W/2,H*.22,Math.min(32,W*.07),'#f5d89d');wrapText(stages[stage].intro,W*.12,H*.39,W*.76,22);rounded(W*.18,H*.7,W*.64,68,18,'#e4bd70');text(stage===2?'AFFRONTER LE GARDIEN':'PARTIR À L’AVENTURE',W/2,H*.7+34,17,'#17242b');text('Déplacement : pouce gauche  •  Onde : bouton droit',W/2,H*.86,12,'#b6cbc5','center',500);return}
+ if(screen==='ending'){text('LA CLOCHE A SONNÉ',W/2,H*.25,Math.min(35,W*.07),'#f5d89d');wrapText('La brume se dissipe. Les lanternes brillent à nouveau et les habitants sortent sur les places. Brumeville est sauvée — et ton nom restera dans son histoire.',W*.12,H*.42,W*.76,24);text('SCORE  '+score,W/2,H*.62,23,'#a9e8d5');rounded(W*.2,H*.72,W*.6,66,18,'#e4bd70');text('REJOUER',W/2,H*.72+33,20,'#17242b');return}
+ if(screen==='gameover'){text('LA BRUME T’A RATTRAPÉ',W/2,H*.32,Math.min(30,W*.065),'#f2c6ad');text('Score : '+score,W/2,H*.45,22);rounded(W*.2,H*.62,W*.6,74,18,'#e4bd70');text('REJOUER',W/2,H*.62+37,22,'#17242b');text('Chaque tentative te rapproche du clocher.',W/2,H*.79,13,'#b6cbc5','center',500);return}
+ // gameplay
+ if(stage<2){for(let b of beacons){ctx.fillStyle=b.lit?'#ffe9a1':'#596c68';ctx.beginPath();ctx.arc(b.x,b.y,b.r+5,0,Math.PI*2);ctx.fill();ctx.fillStyle=b.lit?'#fff5c8':'#a7c7bd';ctx.beginPath();ctx.arc(b.x,b.y,b.r-5,0,Math.PI*2);ctx.fill();if(!b.lit){ctx.strokeStyle='#ffe9a1';ctx.lineWidth=2;ctx.beginPath();ctx.arc(b.x,b.y,b.r+12,0,Math.PI*2);ctx.stroke()}}}
+ for(let e of enemies){ctx.fillStyle=e.hit>0?'#d9fff0':'#243b3d';ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,Math.PI*2);ctx.fill();ctx.fillStyle='#a8f3dc';ctx.beginPath();ctx.arc(e.x-4,e.y-2,2,0,Math.PI*2);ctx.arc(e.x+4,e.y-2,2,0,Math.PI*2);ctx.fill()}
+ if(boss){ctx.fillStyle=boss.flash>0?'#fff0b5':'#3c3440';ctx.beginPath();ctx.arc(boss.x,boss.y,boss.r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#e6b96d';ctx.lineWidth=5;ctx.beginPath();ctx.arc(boss.x,boss.y,boss.r+7,0,Math.PI*2);ctx.stroke();text('GARDIEN',boss.x,boss.y-boss.r-18,12,'#ffe5a7');rounded(W*.25,62,W*.5,9,5,'#4c4542');rounded(W*.25,62,W*.5*(boss.hp/boss.max),9,5,'#e7a36f');for(let s of shots){ctx.fillStyle='#ffbf79';ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill()}}
+ for(let p of particles){ctx.globalAlpha=Math.max(0,p.life);ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,4,4)}ctx.globalAlpha=1;drawPlayer();
+ // HUD
+ rounded(12,12,Math.min(170,W*.42),43,12,'rgba(5,14,20,.68)');text('♥ '+Math.ceil(health)+'%',23,33,14,'#ffc1b3','left');rounded(18,48,Math.min(150,W*.36),7,4,'#40504d');rounded(18,48,Math.min(150,W*.36)*health/100,7,4,'#f28f80');
+ text(stage===2?'ÉLIMINE LE GARDIEN':'LANTERNES '+beacons.filter(b=>b.lit).length+'/'+beacons.length,W/2,28,13,'#f5e2b9');
+ rounded(W-126,13,112,39,12,'rgba(5,14,20,.68)');text('ONDE '+Math.floor(charge)+'%',W-70,33,13,'#a9e8d5');
+ // thumb controls
+ ctx.globalAlpha=.35;ctx.fillStyle='#d5e8df';ctx.beginPath();ctx.arc(75,H-80,48,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#effff8';ctx.lineWidth=2;ctx.stroke();ctx.beginPath();ctx.arc(75+move.x*25,H-80+move.y*25,19,0,Math.PI*2);ctx.fillStyle='#263f42';ctx.fill();
+ ctx.globalAlpha=.75;ctx.fillStyle=charge>=28?'#e4bd70':'#68746e';ctx.beginPath();ctx.arc(W-78,H-82,48,0,Math.PI*2);ctx.fill();text('ONDE',W-78,H-82,15,'#18262b');ctx.globalAlpha=1;
+}
+function wrapText(str,x,y,maxWidth,lineHeight){ctx.font='500 17px system-ui';ctx.textAlign='center';ctx.textBaseline='top';let words=str.split(' '),line='',yy=y;for(let w of words){let test=line+w+' ';if(ctx.measureText(test).width>maxWidth&&line){ctx.fillStyle='#d6e4de';ctx.fillText(line.trim(),W/2,yy);line=w+' ';yy+=lineHeight}else line=test}ctx.fillStyle='#d6e4de';ctx.fillText(line.trim(),W/2,yy)}
+function pos(t){return{x:t.clientX,y:t.clientY}}
+function handleStart(e){e.preventDefault();for(let t of e.changedTouches){let p=pos(t);touches.set(t.identifier,p);
+ if(screen==='title'){startGame();sound(440,.1);continue}
+ if(screen==='story'){screen='play';sound(520,.12);continue}
+ if(screen==='gameover'||screen==='ending'){if(p.y>H*.55){startGame();sound(440,.12)}continue}
+ if(screen==='play'){if(p.x>W*.58&&p.y>H*.48){firePulse()}else{joy=t.identifier;updateJoy(p)}}
+ }}
+function updateJoy(p){let dx=p.x-75,dy=p.y-(H-80),d=Math.hypot(dx,dy),max=44;move={x:dx/Math.max(max,d),y:dy/Math.max(max,d)}}
+function handleMove(e){e.preventDefault();for(let t of e.changedTouches)if(t.identifier===joy)updateJoy(pos(t))}
+function handleEnd(e){e.preventDefault();for(let t of e.changedTouches){if(t.identifier===joy){joy=null;move={x:0,y:0}}touches.delete(t.identifier)}}
+canvas.addEventListener('touchstart',handleStart,{passive:false});canvas.addEventListener('touchmove',handleMove,{passive:false});canvas.addEventListener('touchend',handleEnd,{passive:false});canvas.addEventListener('touchcancel',handleEnd,{passive:false});
+document.addEventListener('contextmenu',e=>e.preventDefault());
+function loop(ts){let dt=Math.min(.033,(ts-last)/1000||0);last=ts;update(dt);ctx.save();if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);draw();ctx.restore();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
